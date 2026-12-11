@@ -125,7 +125,12 @@ namespace DMS.GLSL.CodeCompletion
 					{
 						case VSConstants.VSStd2KCmdID.TYPECHAR:
 							var c = GetTypeChar(pvaIn);
-							if (!GlslSpecification.IsIdentifierChar(c))
+							if (c == '.')
+							{
+								Cancel();
+								StartSession();
+							}
+							else if (!GlslSpecification.IsIdentifierChar(c))
 								Cancel();
 							else if (_currentSession != null)
 								Filter();
@@ -133,7 +138,14 @@ namespace DMS.GLSL.CodeCompletion
 								StartSession();
 							break;
 						case VSConstants.VSStd2KCmdID.BACKSPACE:
-							Filter();
+							if (_currentSession != null)
+							{
+								var span = _currentSession.SelectedCompletionSet?.ApplicableTo.GetSpan(TextView.TextSnapshot);
+								if (!span.HasValue || span.Value.Length == 0)
+									Cancel();
+								else
+									Filter();
+							}
 							break;
 					}
 				}

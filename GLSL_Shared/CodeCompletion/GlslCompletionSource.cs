@@ -21,12 +21,11 @@ namespace DMS.GLSL.CodeCompletion
 		public GlslCompletionSourceProvider(IClassifierAggregatorService classifierAggregatorService, IGlyphService glyphService)
 		{
 			if (glyphService is null)
-			{
 				throw new ArgumentNullException(nameof(glyphService));
-			}
 
 			this.classifierAggregatorService = classifierAggregatorService ?? throw new ArgumentNullException(nameof(classifierAggregatorService));
 			identifier = glyphService.GetGlyph(StandardGlyphGroup.GlyphGroupVariable, StandardGlyphItem.GlyphItemFriend);
+			fieldGlyph = glyphService.GetGlyph(StandardGlyphGroup.GlyphGroupField, StandardGlyphItem.GlyphItemPublic);
 
 			var keyword = glyphService.GetGlyph(StandardGlyphGroup.GlyphKeyword, StandardGlyphItem.GlyphItemPublic);
 			var function = glyphService.GetGlyph(StandardGlyphGroup.GlyphGroupMethod, StandardGlyphItem.GlyphItemPublic);
@@ -45,30 +44,18 @@ namespace DMS.GLSL.CodeCompletion
 			{
 				staticCompletions.Add(GlslCompletionSource.NewCompletion(var.Key, ConvertReservedType(var.Value)));
 			}
-			//ImageSource ConvertUser(UserKeyWords.DefinedWordType type)
-			//{
-			//	switch (type)
-			//	{
-			//		case UserKeyWords.DefinedWordType.UserKeyword1:
-			//		case UserKeyWords.DefinedWordType.UserKeyword2:
-			//		default: return identifier;
-			//	}
-			//}
-			//foreach (var var in UserKeyWords.DefinedWords)
-			//{
-			//	staticCompletions.Add(GlslCompletionSource.NewCompletion(var.Key, ConvertUser(var.Value)));
-			//}
 			staticCompletions.Sort((a, b) => a.DisplayText.CompareTo(b.DisplayText));
 		}
 
 		public ICompletionSource TryCreateCompletionSource(ITextBuffer textBuffer)
 		{
 			var classifier = classifierAggregatorService.GetClassifier(textBuffer);
-			return new GlslCompletionSource(textBuffer, staticCompletions, identifier, classifier);
+			return new GlslCompletionSource(textBuffer, staticCompletions, identifier, fieldGlyph, classifier);
 		}
 
 		private readonly IClassifierAggregatorService classifierAggregatorService;
 		private readonly ImageSource identifier;
+		private readonly ImageSource fieldGlyph;
 		private readonly List<Completion> staticCompletions = new List<Completion>();
 	}
 
@@ -79,17 +66,18 @@ namespace DMS.GLSL.CodeCompletion
 		private readonly IEnumerable<Completion> staticCompletions;
 		private readonly Func<SnapshotSpan, IEnumerable<string>> queryIdentifiers;
 		private readonly ImageSource imgIdentifier;
+		private readonly ImageSource imgField;
 
-		public GlslCompletionSource(ITextBuffer buffer, IEnumerable<Completion> staticCompletions, ImageSource identifier, IClassifier classifier)
+		public GlslCompletionSource(ITextBuffer buffer, IEnumerable<Completion> staticCompletions, ImageSource identifier, ImageSource fieldGlyph, IClassifier classifier)
 		{
 			currentBuffer = buffer;
 			this.staticCompletions = staticCompletions;
 			imgIdentifier = identifier;
+			imgField = fieldGlyph;
 
 			queryIdentifiers = (snapshotSpan) =>
 			{
 				var tokens = classifier.GetClassificationSpans(snapshotSpan);
-				//only those tokens that are identifiers and do not overlap the input position because we do not want to add char that started session to completions
 				var filtered = from token in tokens
 							   where token.ClassificationType.IsOfType(PredefinedClassificationTypeNames.Identifier)
 								&& !token.Span.Contains(snapshotSpan.End - 1)
@@ -100,31 +88,83 @@ namespace DMS.GLSL.CodeCompletion
 			};
 		}
 
+		/// <summary>
+		/// Build the completion set for the trigger point: struct/buffer members after '.', or
+		/// identifiers plus symbols from #include'd files, deduped and sorted.
+		/// </summary>
 		public void AugmentCompletionSession(ICompletionSession session, IList<CompletionSet> completionSets)
 		{
 			if (_disposed) throw new ObjectDisposedException(nameof(GlslCompletionSource));
 
 			var snapshot = currentBuffer.CurrentSnapshot;
 			var triggerPoint = (SnapshotPoint)session.GetTriggerPoint(snapshot);
-
 			if (triggerPoint == default) return;
 
+			var start = NonIdentifierPositionBefore(triggerPoint);
+
+			// If triggered after '.', ONLY show resolved members (return early so empty results dismiss the popup)
+			if (start > snapshot.GetLineFromPosition(start).Start && (start - 1).GetChar() == '.')
+			{
+				var memberCompletions = GlslLayoutResolver.ResolveMembers(currentBuffer, snapshot, start - 1, imgField);
+				if (memberCompletions != null && memberCompletions.Count > 0)
+				{
+					SortCompletions(memberCompletions);
+					var memberApplicableTo = snapshot.CreateTrackingSpan(new SnapshotSpan(start, triggerPoint), SpanTrackingMode.EdgeInclusive);
+					completionSets.Add(new CompletionSet("Members", "Members", memberApplicableTo, memberCompletions, Enumerable.Empty<Completion>()));
+				}
+				return;
+			}
+
 			var completions = new List<Completion>();
+			var seen = new HashSet<string>(StringComparer.Ordinal);
+
 			var startToPosition = new Span(0, triggerPoint.Position);
 			foreach (var identifier in queryIdentifiers.Invoke(new SnapshotSpan(snapshot, startToPosition)))
 			{
-				completions.Add(NewCompletion(identifier, imgIdentifier));
+				if (seen.Add(identifier))
+					completions.Add(NewCompletion(identifier, imgIdentifier));
 			}
-			completions.AddRange(staticCompletions);
 
-			var start = NonIdentifierPositionBefore(triggerPoint);
+			var includeCompletions = GlslLayoutResolver.ResolveIncludeSymbols(currentBuffer, snapshot, imgField, imgIdentifier);
+			if (includeCompletions != null)
+			{
+				foreach (var inc in includeCompletions)
+				{
+					if (seen.Add(inc.DisplayText))
+						completions.Add(inc);
+				}
+			}
+
+			foreach (var stat in staticCompletions)
+			{
+				if (seen.Add(stat.DisplayText))
+					completions.Add(stat);
+			}
+
+			SortCompletions(completions);
+
 			var applicableTo = snapshot.CreateTrackingSpan(new SnapshotSpan(start, triggerPoint), SpanTrackingMode.EdgeInclusive);
 			completionSets.Add(new CompletionSet("All", "All", applicableTo, completions, Enumerable.Empty<Completion>()));
 		}
 
-		public static Completion NewCompletion(string text, ImageSource image)
+		/// <summary>
+		/// Sort with underscore-prefixed (layout) names first, then case-insensitively.
+		/// </summary>
+		private static void SortCompletions(List<Completion> items)
 		{
-			return new Completion(text, text, null, image, null);
+			items.Sort((a, b) =>
+			{
+				bool aUnder = a.DisplayText.StartsWith("_", StringComparison.Ordinal);
+				bool bUnder = b.DisplayText.StartsWith("_", StringComparison.Ordinal);
+				if (aUnder != bUnder) return aUnder ? 1 : -1;
+				return string.Compare(a.DisplayText, b.DisplayText, StringComparison.OrdinalIgnoreCase);
+			});
+		}
+
+
+		public static Completion NewCompletion(string text, ImageSource image, string description = null)
+		{
+			return new Completion(text, text, description, image, null);
 		}
 
 		public void Dispose()
@@ -135,14 +175,11 @@ namespace DMS.GLSL.CodeCompletion
 		private static SnapshotPoint NonIdentifierPositionBefore(SnapshotPoint triggerPoint)
 		{
 			var line = triggerPoint.GetContainingLine();
-
 			SnapshotPoint start = triggerPoint;
-
 			while (start > line.Start && GlslSpecification.IsIdentifierChar((start - 1).GetChar()))
 			{
 				start -= 1;
 			}
-
 			return start;
 		}
 	}

@@ -26,6 +26,8 @@
     <Compile Include="$(MSBuildThisFileDirectory)Classification\SyntaxColorParser.cs" />
     <Compile Include="$(MSBuildThisFileDirectory)CodeCompletion\GlslCompletionController.cs" />
     <Compile Include="$(MSBuildThisFileDirectory)CodeCompletion\GlslCompletionSource.cs" />
+    <Compile Include="$(MSBuildThisFileDirectory)CodeCompletion\GlslLayoutResolver.cs" />
+    <Compile Include="$(MSBuildThisFileDirectory)CodeCompletion\GlslLayoutResolver.Helpers.cs" />
     <Compile Include="$(MSBuildThisFileDirectory)Contracts\ICompilerSettings.cs" />
     <Compile Include="$(MSBuildThisFileDirectory)Contracts\ILogger.cs" />
     <Compile Include="$(MSBuildThisFileDirectory)Contracts\IShaderFileExtensionSettingsGenerated.cs">
