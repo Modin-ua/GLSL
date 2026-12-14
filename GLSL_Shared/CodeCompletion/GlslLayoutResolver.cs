@@ -50,7 +50,7 @@ namespace DMS.GLSL.CodeCompletion
 			if (buffer.Properties.TryGetProperty(typeof(ITextDocument), out ITextDocument doc))
 				currentFilePath = doc.FilePath;
 
-			string combinedCode = ExpandIncludes(snapshot.GetText(), currentFilePath, new HashSet<string>(StringComparer.OrdinalIgnoreCase));
+			string combinedCode = ExpandIncludes(snapshot.GetText(), currentFilePath, new HashSet<string>(StringComparer.OrdinalIgnoreCase), isRootFile: true);
 			var aliases = ParseTypeAliases(combinedCode);
 			string cleanCode = StripComments(combinedCode);
 
@@ -112,16 +112,18 @@ namespace DMS.GLSL.CodeCompletion
 
 			if (string.IsNullOrEmpty(currentFilePath)) return null;
 
+			// Expand root file WITH PreprocessSpecialComments so '//!' and '//?' includes are rewritten first.
+			string preprocessedRoot = PreprocessSpecialComments(snapshot.GetText(), isRootFile: true);
 			var visited = new HashSet<string>(StringComparer.OrdinalIgnoreCase) { Path.GetFullPath(currentFilePath) };
 			string baseDir = Path.GetDirectoryName(currentFilePath);
 			var sb = new StringBuilder();
 
-			foreach (Match m in IncludeRegex.Matches(snapshot.GetText()))
+			foreach (Match m in IncludeRegex.Matches(preprocessedRoot))
 			{
 				string relPath = m.Groups[1].Value.Replace('/', Path.DirectorySeparatorChar);
 				string fullPath = Path.GetFullPath(Path.Combine(baseDir, relPath));
 				if (File.Exists(fullPath) && !visited.Contains(fullPath))
-					sb.AppendLine(ExpandIncludes(File.ReadAllText(fullPath), fullPath, visited));
+					sb.AppendLine(ExpandIncludes(File.ReadAllText(fullPath), fullPath, visited, isRootFile: false));
 			}
 
 			if (sb.Length == 0) return null;

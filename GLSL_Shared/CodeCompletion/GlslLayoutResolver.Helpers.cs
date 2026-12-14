@@ -152,13 +152,51 @@ namespace DMS.GLSL.CodeCompletion
 		}
 
 		/// <summary>
-		/// Recursively expand #include'd files, guarding against include cycles via <paramref name="visited"/>.
+		/// Rewrite VS include hints so includes resolve: replace <c>//!</c> and <c>//?</c> lines with
+		/// their trailing content. <paramref name="isRootFile"/> gates <c>//?</c> expansion to the root
+		/// file and to <c>#include</c> hints inside headers.
 		/// </summary>
-		private static string ExpandIncludes(string code, string filePath, HashSet<string> visited)
+		/// <param name="code"></param>
+		/// <param name="isRootFile"></param>
+		/// <returns></returns>
+		private static string PreprocessSpecialComments(string code, bool isRootFile)
+		{
+			var lines = code.Split(new[] { "\r\n", "\n" }, StringSplitOptions.None);
+			for (int i = 0; i < lines.Length; i++)
+			{
+				string line = lines[i];
+
+				// '//!' always replaces everything before it on the line.
+				int bangIdx = line.IndexOf("//!", StringComparison.Ordinal);
+				if (bangIdx >= 0)
+				{
+					lines[i] = line.Substring(bangIdx + 3);
+					continue;
+				}
+
+				// '//?' is expanded in the root file, or on '#include' lines in headers (deduped by visited).
+				int qIdx = line.IndexOf("//?", StringComparison.Ordinal);
+				if (qIdx >= 0 && string.IsNullOrWhiteSpace(line.Substring(0, qIdx)))
+				{
+					string afterQ = line.Substring(qIdx + 3);
+					if (isRootFile || afterQ.TrimStart().StartsWith("#include", StringComparison.Ordinal))
+						lines[i] = afterQ;
+				}
+			}
+			return string.Join("\n", lines);
+		}
+
+		/// <summary>
+		/// Recursively expand #include'd files, guarding against include cycles via <paramref name="visited"/>.
+		/// Rewrites <c>//!</c>/<c>//?</c> hints first; <paramref name="isRootFile"/> gates <c>//?</c> expansion to
+		/// the root file and to <c>#include</c> lines inside headers.
+		/// </summary>
+		private static string ExpandIncludes(string code, string filePath, HashSet<string> visited, bool isRootFile = true)
 		{
 			if (!string.IsNullOrEmpty(filePath))
 				visited.Add(Path.GetFullPath(filePath));
 
+			code = PreprocessSpecialComments(code, isRootFile);
 			string baseDir = !string.IsNullOrEmpty(filePath) ? Path.GetDirectoryName(filePath) : null;
 
 			return IncludeRegex.Replace(code, match =>
@@ -169,7 +207,7 @@ namespace DMS.GLSL.CodeCompletion
 				if (!File.Exists(fullPath) || visited.Contains(fullPath)) return string.Empty;
 
 				string incText = File.ReadAllText(fullPath);
-				return ExpandIncludes(incText, fullPath, visited);
+				return ExpandIncludes(incText, fullPath, visited, isRootFile: false);
 			});
 		}
 
